@@ -30,6 +30,8 @@ nohup.out
 !.env.example
 .env.local
 .env.*.local
+# 非「.env 开头」的同类文件（secrets.env / app.env 这类命名不会命中上面的规则）
+*.env
 # 首个管理员安全引导落盘的初始凭据，首登改密后自动删除
 .bootstrap-credentials
 
@@ -92,3 +94,19 @@ perf-test/results/
 perf-test/csv/
 
 # ---------- 本地工作区数据（含本地测试凭据与缺陷复盘，不入库） ----------
+
+# ---------- 数据库备份（2026-09-22 新增） ----------
+# mysql/*.sql 与 pg/*.dump 是**真实业务数据快照**（用户、提交、判题结果），
+# 且体量随使用增长；RDB 同理。入库既违反隐私边界，也没有价值
+# —— 备份是"某时某刻的运行态产物"，需要时用 scripts/backup-volumes.py 重建即可。
+backups/
+
+# ---------- 临时探针/中间产物（勿入库） ----------
+logs/_probe.txt
+logs/_p6.txt
+
+# Vite 在加载 ESM/CJS 配置文件时会就地落一个 `*.timestamp-<毫秒>-<hash>.mjs` 副本
+# （vite.config.js / vitest.config.js 各一套）。它们**不是源码**，但会随 `git add .` 一起进提交
+# —— 2026-09-23 发现 judge-web/ 下已积了 16 个（116K）且未被忽略。
+# 与 perf-test/results/、judge-web/coverage/ 属同一类：构建副产物必须显式排除。
+*.timestamp-*.mjs

@@ -30,11 +30,11 @@ CodeJudge —— 分布式在线编程评测平台（判题 / 竞赛 / AI 代码
 | 1️⃣3️⃣ | `docs/LAUNCH-READINESS.md` | **上线放行单**（阻断项/建议项/已完成/命令清单/已知限制/回滚点）—— 若当前任务是「能不能上线」，优先读这份 |
 | 1️⃣4️⃣ | `docs/ADR-001-服务发现选型.md` | **为什么禁用 Nacos**（实测证据 / 适用场景 / 五维分析 / 推翻条件 / 技术债）—— 凡涉及服务发现、网关路由、横向扩容，先读这份 |
 
-> ⚠️ **不要**去 `conversation_search` 找总提示词原文 —— 已验证检索不到（该提示词属于当前对话，检索工具对当前会话零可见）。
+> ⚠️ **总提示词原文并未落盘**（任何检索都无法复原）—— 请以本文档为唯一权威来源，不要在别处寻找原文。
 
 ---
 
-## 3. 绝不违反的约束（16 条速查）
+## 3. 绝不违反的约束（21 条速查）
 
 1. **包名** `com.zhixing.*` → `com.codejudge.*`（⚠️ 底座根包是 `com.zhixing`，**不是** `com.zx`）；groupId 同为 `com.codejudge`。
 2. **服务名** `zx-*` → `judge-*`，`spring.application.name` 同步。
@@ -48,7 +48,7 @@ CodeJudge —— 分布式在线编程评测平台（判题 / 竞赛 / AI 代码
 10. **本机 `find` 命令被 Windows `FIND.EXE` 抢占** → 脚本里禁用 `find`，用 Glob/Grep。
 11. **灌 SQL 必须带字符集声明** —— `docker exec <ctr> mysql < file.sql` 在 LANG 未设置时客户端字符集退化为 latin1，会把 UTF-8 **双重编码**。两个 sql 文件顶部已内置 `SET NAMES utf8mb4;`，**不要删掉那一行**；手工执行时也建议加 `--default-character-set=utf8mb4`。
 12. **`test_case` / `problem_tag` / `tag` 的删除必须走物理删除**（`deletePhysically*` 方法）—— 它们的唯一键不含 `deleted` 列，逻辑删除会保留行，导致 seq 与标签**无法复用**（"删了序号就再也加不回去"）。`problem` / `problem_version` 仍用逻辑删除（雪花 id 不复用）。
-13. **宿主会向子进程注入 `SERVER__PORT` / `SERVER__HOST`（已实测确证）** —— WorkBuddy 终端下 JVM 环境含 `SERVER__PORT=56298`（= 宿主自身监听端口），Spring 松散绑定将其解析为 `server.port`，**优先级高于 `application.yml`**，导致服务绑错端口启动失败。绕开启动脚本直接 `java -jar` 时二选一：① `unset SERVER__PORT SERVER__HOST SERVER_PORT SERVER_HOST`；② 显式传 `--server.port=<端口>`（优先级最高，最稳）。`scripts/dev-start-backend.{sh,ps1}` 已内置清变量逻辑。
+13. **宿主会向子进程注入 `SERVER__PORT` / `SERVER__HOST`（已实测确证）** —— 本机 IDE 终端下 JVM 环境含 `SERVER__PORT=56298`（= 宿主自身监听端口），Spring 松散绑定将其解析为 `server.port`，**优先级高于 `application.yml`**，导致服务绑错端口启动失败。绕开启动脚本直接 `java -jar` 时二选一：① `unset SERVER__PORT SERVER__HOST SERVER_PORT SERVER_HOST`；② 显式传 `--server.port=<端口>`（优先级最高，最稳）。`scripts/dev-start-backend.{sh,ps1}` 已内置清变量逻辑。
 14. **`judge-ai` 是唯一的响应式（WebFlux/Netty）服务** —— 因此在该服务内**禁止**使用
     `UserContext`（ThreadLocal + Servlet 拦截器填充，WebFlux 下**恒为 null**）、
     `InternalOnlyGuard` / `OwnerAccessGuard`（其规则是"无 `user-info` 头 ⇒ 判定为内部 Feign 直连 ⇒ 放行"，
@@ -67,6 +67,38 @@ CodeJudge —— 分布式在线编程评测平台（判题 / 竞赛 / AI 代码
 16. **验收脚本里 `all(...)` / `not any(...)` 形式的断言，必须同时断言样本非空** ——
     `all()` 对空序列返回 `True`，零事件时恒真，会把「全链路失效」装饰成「全绿」（**假绿**比 FAIL 更危险）。
     P5 首次实跑即修掉 3 处这类假绿（`F1`/`F2`/`G1`/`G4`）。
+17. **判题机多实例必须同时限并发：`CJ_MQ_CONSUME_THREADS`，且「实例数 × 该值 ≤ 宿主机 CPU 核数」** ——
+    默认 20 消费线程 = 20 个并发 `docker run`；三实例 60 并发时**容器冷启动本身**就超过沙箱墙钟预算
+    （`wallClockMs = 时限 + CJ_SANDBOX_WALL_GRACE_MS`，实测 6000ms），**正确解会被墙钟兜底强杀判成 TLE**
+    （实测 3 实例：抽样 18/25 假 TLE，日志 `沙箱墙钟超时强杀` 48 次）。
+    ⚠️ 且**加实例并不提升吞吐**：本机实测 1 实例 0.94 题/s、3 实例 0.96 题/s（瓶颈是每题 5 个容器的启停）。
+    **扩容判题能力的正确方向是减少每题容器数，不是加实例。** 详见 `docs/PERF.md` §3.7。
+18. **登录只有 `POST /accounts/login` 一个入口，角色由账号自身 `user.type` 决定** ——
+    前端不提供「我是什么角色」的选择，后端也不接受该参数（`loginAuto()` 内部固定 `staffOnly=false`）。
+    旧端点 `/accounts/admin/login` 保留为**兼容别名**（额外要求账号为员工，已标 `@Deprecated`，
+    且**不得退化成第二套独立逻辑** —— 它只是 `login` 多一道门槛，签发同样的 token/cookie）。
+    ⚠️ 收敛前该端点**不在网关登录限流谓词内**（谓词是 `Path=/accounts/login` + `Method=POST`），
+    等于管理员入口完全没有爆破保护；收敛后缺口消失。**不要再造第二个登录入口。**
+    ⚠️ refresh cookie 按角色二选一（`judge-refresh-token` / `judge-admin-refresh-token`），
+    登录时写一枚必须**清掉另一枚**，否则续签读到过期身份 →「刚登录就被踢下线」。
+19. **按钮级权限一律走「能力码」** —— 由 `judge-auth` 的 `Capabilities` 以 `user.type` 为**唯一输入**
+    计算，经 `GET /accounts/me/capabilities` 下发；前端只用 `v-perm` 指令与 `user.can(code)` 查表，
+    **不得出现任何「角色 → 能做什么」的推导**（`isStaff` / `canManage` / `meta.roles` / `USER_TYPES` 已全删）。
+    `Capabilities.of()` 对未知 `user.type` 返回**空集**（fail-closed：拿不准就不给按钮，**不是给满** ——
+    给满会在 type 出现脏值时把管理面按钮画给学员）。能力集是严格嵌套 学员 ⊂ 教师 ⊂ 员工（6/16/20）。
+    RBAC 六表（`role`/`menu`/`privilege`…）**无种子数据、不参与鉴权**，仅保留为管理面 CRUD；
+    启用它会引入 `user.type` 与 `account_role` 双源，一旦漂移就表现为「按钮画了但接口 403」。
+    守卫：`python scripts/verify-authz.py`（56 项，含**前端静态断言**：源码中不得残留角色判定、不得外显默认账密）。
+20. **首个管理员凭据文件是相对路径，按进程工作目录解析** —— 两种受支持的启动方式都把 cwd 固定为
+    仓库根 ⇒ 规范落点 `<仓库根>/.bootstrap-credentials`。`AdminBootstrapService` 启动时
+    **无条件打印解析后的绝对路径**（只打路径、不打口令）。手工 `java -jar` 必须自己保证 cwd，
+    否则凭据落到别处、且 `isBootstrapPending()` 静默为 `false`（登录响应的 `mustChangePassword` 提示随之消失）。
+    历史踩坑：`judge-auth/` 下留下一份含旧弱口令 `123456` 的**孤儿**凭据文件而无人察觉。
+21. **启动顺序只有三条硬边**：① 基础设施先于任何服务；② **`judge-user` 先于 `judge-auth`**；③ 网关最后。
+    ② 的原因：auth 的首个管理员引导（`ApplicationRunner`）一启动就经 Feign 调 user 问「有没有管理员」，
+    顺序反了异常会被 catch 吞成一行 error →「**服务全绿、健康检查全过，却没有管理员账号也没有凭据文件**」。
+    聚合入口是 `python scripts/start-all.py`，它**复用** `dev-start-backend.py` 的派生逻辑（不复制，
+    避免两处真相），并按真实依赖序逐个等待 `/actuator/health`。
 
 ---
 
@@ -119,7 +151,7 @@ CodeJudge —— 分布式在线编程评测平台（判题 / 竞赛 / AI 代码
 - 服务 9080 / 9081 / 9082 health **UP**（db + redis UP）
 - 无 token `/users/me` → 401；伪造 `user-info` → 401；`/teachers/register` → 401（已加固）
 - `/doc.html` 在 9081 / 9082 返回 200（网关不聚合文档，属正常）
-- **`python scripts/verify-p1-login.py` → 8 组 41 项断言全 PASS**（登录双 Token / 刷新 / 网关白名单 / 教师注册加固 / 改密 fail-closed；需 9080+9081+9082 已启动）
+- **`python scripts/verify-p1-login.py` → 8 组 43 项断言全 PASS**（登录双 Token / 刷新 / 网关白名单 / 教师注册加固 / 改密 fail-closed；需 9080+9081+9082 已启动）
 
 ### P1 遗留的 3 个待确认项 → ✅ **已全部闭环**（2026-09-20，详见 `docs/P1-遗留项处置.md`）
 1. **【行为变更】教师注册收紧为 STAFF-only —— 保留收紧，不回退。** 理由：教师是特权角色（可建题、可见隐藏用例），
@@ -130,7 +162,7 @@ CodeJudge —— 分布式在线编程评测平台（判题 / 竞赛 / AI 代码
    重新引入的触发条件已写明（需可重入+看门狗续期的复合临界区、或 Redisson 特有数据结构）。
    静态扫描：全仓仅剩 1 处注释性提及，无依赖与代码引用。
 3. **`POST /accounts/login` 双 Token 下发 —— 已实测通过。** 改用脚本 `scripts/verify-p1-login.py`
-   （凭据走环境变量，命令行不出现明文），**8 组 41 项断言全绿**，覆盖登录/负例/刷新/网关端到端/白名单/改密 fail-closed。
+   （凭据走环境变量，命令行不出现明文），**8 组 43 项断言全绿**，覆盖登录/负例/刷新/网关端到端/白名单/改密 fail-closed。
    ⚠️ 两点未做（有意）：首次改密的**成功路径**（会改写管理员密码并删除凭据文件，等你决定何时执行）、登录限流 429 压测（属 P6）。
 
 ### P2 验收实证（可复现）
@@ -189,18 +221,333 @@ CodeJudge —— 分布式在线编程评测平台（判题 / 竞赛 / AI 代码
 > ⚠️ **另有四项本轮新发现（2026-09-21 / 09-22），建议上线前处理**：
 > 1. **仓库零提交** —— `git log` 显示 `master` 分支**没有任何 commit**。`docs/` 作为持久化载体的前提是入 git，目前并不成立，且没有回滚点。→ 2026-09-22 已创建首个提交（430 文件）。
 > 2. **`.gitignore` 已补两轮** —— ① `perf-test/results/`、`perf-test/csv/`（否则 `git add .` 会带进数十 MB 的 `.jtl` 与**含明文压测账号密码**的 `users.csv`）；② `judge-web/coverage/`（vitest 覆盖率 HTML，56 个文件，首提交预演时发现遗漏）。
-> 3. **两处「兜底弱口令」的检查从"只查模板"补到"也查源码"** —— 属**静默失效**家族：
+> 3. ✅ **两处「兜底弱口令」已于 2026-09-22 修复** —— 原属**静默失效**家族，表现为
+>    "不配也能启动、启动无任何提示、只在触发那一刻写一个可预测的值"：
 >    - `CJ_ADMIN_INIT_PASSWORD`（Spring 键 `cj.admin-bootstrap.init-password`）——
->      `AdminBootstrapService` 的 `@Value` 兜底为 **`123456`**：未覆盖时首个管理员口令就是 123456，不报任何错。
->    - `CJ_USER_DEFAULT_PASSWORD` —— `UserService` 用常量 `FALLBACK_DEFAULT_PASSWORD` 兜底。
->
->    ⚠️ **如实说明**：这两条 preflight **E3 早已标为 WARN**（它查的是 `.env.example` 模板），
->    本次**不是新发现**；新增的是①把检查下沉到**源码兜底默认值**这一层（改模板删弱值不会让源码的
->    `123456` 消失）——`scripts/check-hardcoded-defaults.py`（只读源码、不碰 `.env`，FAIL=0 / WARN=2）；
->    ②把 E3 明写进 `DEPLOYMENT.md` §7.1 的**可勾选清单**（此前 §7 只列了 E1/E2，E3 无对应条目）。
-> 4. **`scripts/rotate-credentials.py` 与 `.env` 在本机安全策略下无法被 AI 读取**
->    —— 授权提示超时（`需本人手工执行`）。**第 4 项须由本人执行**，命令见 §5.6。
+>      原先 yml 与 `AdminBootstrapService` 的 `@Value` **双份**兜底为 **`123456`**。
+>      **现两处兜底全部移除**：未配置时生成 24 位随机强口令，只写入 `.bootstrap-credentials`
+>      （**不进日志**，避免口令长期留存于日志文件）；配置但 < 8 位时启动告警。
+>    - `CJ_USER_DEFAULT_PASSWORD` —— 原先 `UserService` 用常量
+>      `FALLBACK_DEFAULT_PASSWORD = "123456"` 兜底。**现移除**：未配置时「重置密码」接口
+>      fail-closed 返回 400 并说明原因。理由：重置密码是把一个已知字符串写进**别人的**账号，
+>      可预测 = 全站统一后门。
+>    - **判据**：`scripts/check-hardcoded-defaults.py` 由 **FAIL=0 / WARN=2** → **FAIL=0 / WARN=0**。
+>    - 同时把 `.env.example` 里那两行字面量 `123456` 换成空值 + 说明（模板不该诱导直接使用）。
+> 4. **`.env` 与 `scripts/rotate-credentials.py` 的读取限制（2026-09-22 实测口径）**：
+>    `.env` 可直接读取与编辑；`rotate-credentials.py` 的完整读取可能受本机权限限制，但局部检索与编辑可正常操作。
+>    **仍建议**：涉及密钥生成与轮换的最终动作由本人执行并复核（命令见 §5.6）。
 
+### 5.7 🔴 2026-09-22：判题首次投递缺失（已修）+ P2-2 稳定性收尾待办
+
+**背景**：P0-1「成果与指标」采判题端到端时，每样本稳定 ~28–30s，而沙箱内只跑 23–30ms。
+
+**根因（六条证据）**：`SubmissionService.createSubmissionWithTask()` 在 `judgeTaskMapper.insert(task)`
+之后**直接 return，从未投递 MQ** —— `JudgeEventPublisher.publishTaskCreated()` **零调用点**
+（注意方法名是 `publishTaskCreated`，不是 `publishCreated`，别 grep 错）。
+`SUBMISSION_CREATED` 全仓库仅出现在常量定义、该未被调用的方法、worker 的 `subscribeTags`
+（**在订一个永远不会被生产的 tag**）。任务因此只能等「滞留重发」兜底，耗时构成：
+`fixedDelay 10s` + `pending-rescue-delay 15s` + `RETRY_DELAY_LEVEL=2`（5s）+ 判题 ~3.4s = **23–33s**。
+
+| 证据 | 结果 |
+|---|---|
+| `grep -rn publishTaskCreated judge-submission/` | 只有定义，**零调用点** |
+| `grep -c "投递判题任务：" logs/judge-submission.dev.log` | **0** ← 该日志行就在 publishTaskCreated 里 |
+| `grep -c "投递判题重试："` | **1155**，全部 `reason=pending-rescue` |
+| worker 日志 `source=` 分布 | **1158 全 RETRY** |
+| DB `update_time − submit_time` | **27 000 / 29 000 / 30 000×4 ms**（卡在扫描周期上，非自然分布） |
+| 同期 `time_ms`（沙箱内） | 23–30 ms |
+
+**为何 P3/P6 验收没拦住**：验收脚本断言「最终能出 AC」而**不设时限**，补偿路径让它照样通过（慢 10×）。
+属「假绿」家族 —— **功能断言通过 ≠ 设计路径生效**。
+
+**已修复（1 行附加式，2026-09-22）**：`createSubmissionWithTask()` 补
+`TxSupport.afterCommit(() -> eventPublisher.publishTaskCreated(submission.getId(), task.getId(), 0));`
+→ 复验 `投递判题任务：ok=true`、worker `source=CREATED`、端到端 **3.4–4.5s**。
+滞留重发**保留**为兜底（覆盖 MQ 发送失败），主路径与兜底是并存关系。
+📄 勘误已写入 `docs/P3-REPORT.md` 顶部。
+
+#### P2-2 稳定性收尾 —— ✅ **全部闭环**（2026-09-22 更新）
+
+| # | 事项 | 状态 |
+|---|---|---|
+| 1 | 判题首次投递缺失（本 defect） | ✅ **已修并复验**（2026-09-22） |
+| 2 | `docs/PERF.md` §3.3「单实例约 1.5 题/秒」重新标定 | ✅ **已完成**：新增 `scripts/measure-judge-throughput.py`，1 vs 3 worker 对比迭代已跑 → 单实例 **0.94~1.00 题/s**，**3 实例 0.96 题/s（不随实例数增长）**；旧值 1.5 是坏路径下的积压排空速率。§3.3 已标注该数字不可用于容量规划、§4/§5 两处引用已同步、**新增 §3.7 完整结论** |
+| 3 | `deploy/mysql/my.cnf` 被 MySQL 静默忽略 | ✅ **已修**（同日）：改用 `install -m 0644` 落到 `conf.d` 外，`SELECT @@...` × 5 参数实测全部生效、`world-writable` 告警 **0**（原先 `buffer_pool 128M`、`flush=1`、`REPEATABLE-READ`、`long_query_time=10` 一项都没生效） |
+| 4 | `scripts/dev-start-backend.py` 里「单实例约 1.5 题/秒」注释 | ✅ **已改**：换成实测口径 + 多实例必须设 `CJ_MQ_CONSUME_THREADS` 的告警；同时修掉 `--extra` 实例**共写同一个日志文件**的问题（现为 `logs/<module>-<port>.dev.log`） |
+| 5 | P3 验收脚本应补**时限断言** | ✅ **已补并双向验证**：`verify-p3.py` 新增 `A1b 主路径时限`（默认 15s，`CJ_P3_E2E_BUDGET_S` 可调）；正向 4.2s PASS / 负向（压到 3s）确实 FAIL。**顺带修掉两个同类隐患**：① 60s 幂等窗内重跑会命中幂等返回旧记录 → 每次运行给代码加 nonce，保证"真判"；② `D6b` 的 `all()` 空样本恒真 |
+
+### 5.8 2026-09-22 第四轮：判题吞吐标定（**推翻了「加判题机实例」这条扩容路线**）
+
+**做了什么**：新增 `scripts/measure-judge-throughput.py`（受理速率 / 排空窗口 / 吞吐 / 时延 / 正确性 五项分开），
+跑 1 实例 vs 3 实例对照，并落成约束第 17 条 + `docs/PERF.md` §3.7。
+
+**三条实测结论**：
+
+| 结论 | 证据 |
+|---|---|
+| 单实例判题吞吐 **≈0.95 题/s**（旧记 1.5 是故障路径残值） | 150 条 AC：排空 159.12s（复跑 149.49s）；沙箱内仅 ~100ms |
+| 🔴 **加实例不涨吞吐** | 1 实例 0.94 → 3 实例 0.96 题/s；瓶颈是**每题 5 个容器**（1 编译 + 4 用例）的启停开销 |
+| 🔴 **未限并发的多实例会判假 TLE** | 3×20=60 并发 → 抽样 **18/25 TLE**；日志 `沙箱墙钟超时强杀 wallClockMs=6000` **48 次**；空队列串行提交则全 AC |
+
+**已落地的改动**：
+1. `RocketMQProperties` / `RocketMQConsumerContainer` 新增 `consume-thread-min/max`（env `CJ_MQ_CONSUME_THREADS`），
+   **默认 0 = 不设置 = 行为与改动前完全一致**；judge-worker 的 yml 已接。
+2. `verify-p3.py` 补 `A1b 主路径时限` + 每轮 nonce + 管理员凭据改从 `.env` 取（E 段不再恒 SKIP）+ `D6b` 空样本修正。
+3. `dev-start-backend.py`：修正 1.5 题/秒注释、`--extra` 实例日志按端口分文件。
+4. `preflight-check.py` C2 文案改为实测口径 + 扩容告警。
+
+**对上线清单的影响**：
+- `LAUNCH-READINESS` 的 **A4「判题机多实例」不再是"起 9085/9185/9285 即可"** ——
+  多实例必须配 `CJ_MQ_CONSUME_THREADS` 且**跨宿主机**才可能接近线性；单机加实例无收益。
+- ⚠️ **提交限流会绊倒验收脚本**：`verify-p3.py` 单轮就要提交 ~20 次，而默认限流是 30 次/分钟/账号
+  —— **一分钟内连跑两次 `verify-p3.py` 必然大面积 FAIL**（表现为"回归"，实为限流）。
+  跑前先等窗口，或临时放宽（放宽后务必按 `measure-judge-throughput.py --help-limit` 恢复并验证）。
+- 仍待办：`E4` 生产重标告警阈值、`F1` 告警通道（需外部凭据）、`M2/M4/M6` 属环境/人工项。
+
+### 5.9 2026-09-23 第五轮：鉴权收敛 + 一键启动聚合（本轮）
+
+**需求（5 项）**：① 服务启动聚合成一条命令并说明顺序依赖；② 鉴权全部收在后端、前端零参与，
+登录不选角色；③ 无权限按钮不渲染、按权限分别渲染；④ 修掉登录页初始账密外显；
+⑤ 初次运行生成凭据文件、改密后消失（参考 `D:\1\zx-learn` 保持行为一致）。
+
+**先侦察再动手 —— 与需求原文不符的 4 处实况（都已按实况而非原文实现）**：
+
+| 需求里的假设 | 代码实况 |
+|---|---|
+| ⑤ 需要新建"初次运行写凭据文件"机制 | **已实现**（`AdminBootstrapService` + `AdminBootstrapRunner`），本次只扩了覆盖面（`isBootstrapPending()` + 登录响应 `mustChangePassword`） |
+| 角色需要新增判定字段 | `user.type` 早已写进 JWT `roleId` claim 并经网关 `role-info` 透传到 `UserContext.getRole()`，**无需新链路** |
+| 启动聚合是新问题 | 真实缺口只是 **`dev-start-backend.py` 的模块顺序反了**（auth 排在 user 前） |
+| 登录页只是"显示"了默认账密 | 更实际的是**两个登录入口共存**导致 `/accounts/admin/login` **完全不受登录限流保护**（谓词只覆盖 `/accounts/login`）—— 一个可爆破的安全缺口 |
+
+**拍板记录（3 项，用户均选推荐项）**：能力码以 `user.type` 为**唯一权威**（不启用 DB RBAC 六表）；
+演示账号口令**保留 123456、仅移除界面外显**；旧端点**保留为兼容别名**。
+
+**交付物**：
+
+| 类别 | 内容 |
+|---|---|
+| 后端 | `Capabilities`（20 个能力码 + 三角色映射，新增码自动纳入员工）、`CapabilityService`（10 个菜单 + 3 个落地路由，菜单自带 `perm`）、`CapabilityProfileVO`/`MenuItemVO`/`CapabilityVO`；`AccountService` 收敛为 `loginAuto()` 单入口 + `login()` 兼容别名，角色分支全收拢进 `issue()`；`UserRole` 加 `*_CODE` 编译期常量（switch case 需要，引用时必须写全限定名 `UserRole.STAFF_CODE`，否则 JLS §8.3.3 非法前向引用） |
+| 接口 | `GET /accounts/me/capabilities`；`POST /accounts/login` 响应新增 `role` / `roleLabel` / `mustChangePassword`；`/accounts/admin/login` 标 `@Deprecated` |
+| 前端 | 新建 `directives/permission.js`（`v-perm`，未授权**从 DOM 移除**而非隐藏）；`stores/user.js` 重写（删全部角色 getter，改 `can()` + `capabilities`）；`router` 的 `meta.roles` → `meta.perm`；`api/http.js` 403 回调；6 个视图改用能力码；`LoginView` 删角色选择器与页脚账密 |
+| 启动 | `scripts/start-all.py`（4 阶段、复用 `dev-start-backend.py` 的派生逻辑、`--wait` 看护、监控栈漏带 `--env-file` 时**拒绝启动**）；`dev-start-backend.py` 的 `SERVICES` 顺序修正为 user → auth |
+| 测试 | 后端 90 项（judge-common 42 + judge-auth 48，新增 `CapabilitiesTest` 9 / `CapabilityServiceTest` 11 / `AdminBootstrapServiceTest` 11 / `AccountServiceTest` 扩到 13）；前端 **9 文件 153 项**（新增 `permission-directive.spec.js` 6 项，重写 `stores-user` 30 / `router-guard` 17） |
+| 验收 | `scripts/verify-authz.py` **56/56**（含前端静态断言）；`verify-p1-login.py` **41/41** 无回归 |
+
+**顺带修掉/发现的 6 个问题**：
+
+1. **安全缺口**：`/accounts/admin/login` 不在登录限流谓词内（可爆破）→ 收敛为单入口后消失。
+2. **启动顺序缺陷**：auth 先于 user 起 → 首个管理员引导被 catch 吞掉，
+   症状是「服务全绿但没有管理员账号、也没有凭据文件」。
+3. **refresh cookie 并存**：登录时写一枚不清另一枚 → 续签读到过期身份（「刚登录就被踢下线」）。
+4. **孤儿凭据文件**：`judge-auth/.bootstrap-credentials`（263 B，9/20）残留。**实测其中口令为旧弱值
+   `123456` 且已失效**（登录 401，当前管理员口令是 `.env` 里那个 32 位值）→ 已删除。
+   根因是 `resolve()` 按进程工作目录解析相对路径，换启动方式就落到别处 →
+   已让 `reportInitPasswordSource()` **无条件打印绝对路径**。
+5. **死代码**：`Capabilities.groupOf()` / `GROUP_OF`（与菜单自带 `group` 重复、零调用者）、
+   前端 `USER_TYPES`（角色选择器的遗留）、`format.js` 中 `typeLabel` 的死引用、凭据文件抬头
+   仍写「知行智学」—— 全部清除。
+6. 🔴 **`verify-p1-login.py` 第 7 段「改密 fail-closed」此前是假绿**（本轮删掉孤儿文件后才暴露）：
+   - 路径写成 `<repo>/judge-auth/.bootstrap-credentials`，而服务实际解析的是
+     `<进程 cwd>/.bootstrap-credentials` = `<repo>/.bootstrap-credentials`；
+   - 断言只查「文件是否存在」，**前提就是它本来就存在** → 它一直绿，靠的正是第 4 条那个孤儿文件。
+     也就是说这条"fail-closed 验证"**从未验证过任何行为**：换全新部署（无文件）或已改密后（文件被删）时它必红。
+   - 已改为：文件不存在则临时造哨兵 → 记录内容 → 跑失败路径 → 断言「文件仍在**且内容未被改写**」→
+     `finally` 清理，并在开头**自愈**上次异常退出遗留的哨兵（43 项，原 41 项）。
+   - ⚠️ 哨兵必须清理干净：`isBootstrapPending()` 的判据就是「这个文件在不在」，
+     残留一个哨兵会把登录响应的 `mustChangePassword` 伪造成 `true`（**测试污染被测系统状态**）。
+
+**新增的验证纪律**：`verify-authz.py` 在 `dist/` 缺失时把该子项记为 **SKIP 并计入跳过数**，
+不允许"没跑"被算成"通过"（延续约束 16 的假绿防线）。
+
+### 5.10 2026-09-23 第六轮：列表统一 + 演示数据重置 + `/jwks` 越权（本轮）
+
+**需求（3 项）**：① 修「标签列表与数据行不对齐」并统一全部列表样式，保证每列整齐对齐；
+② 清洗项目内无用/冗余数据，灌一批初始数据供测试与功能审查；③ 讲清核心功能如何实现。
+
+**① 前端列表统一 —— 先定根因再改，根因与"列宽"无关**
+
+`el-table` 用 `table-layout: fixed` + `colgroup`，**列宽本来就是死的**，所以"列没对齐"从来不是
+列宽问题。真实症状是**行高参差**与**内容不在同一垂轴**，三处具体成因（读源码定位）：
+
+| 位置 | 成因 |
+|---|---|
+| `teacher/ProblemManageView.vue` | 标签内联在标题下方且 `v-for` 不截断 → 该行比邻居高，整表"锯齿" |
+| `ContestListView.vue` | 三枚标签（状态/封榜中/已报名）内联在标题后 flex-wrap → 挤压标题列 |
+| `SubmissionListView.vue` | 「竞赛」标签内联在题目号后带 `margin-left:6px` → 该列左边缘漂移 |
+
+交付：新建 `judge-web/src/styles/data-list.css`（列表页共享骨架：页头/工具条/数据面板/单元格
+对齐契约/读数卡片/窄屏）与 `components/TagCell.vue`（唯一标签渲染入口，默认折叠到 2 枚 + `+N`，
+`title` 列出被折掉的标签名）；12 个列表/详情视图改为全用全局类，标签一律独立成列；
+ECharts 系列色改从 CSS 变量读（`--chart-1..4`，全仓**唯一**用 sRGB hex 的地方，因为 ECharts 不认 oklch）。
+验证：`vitest` 9 文件 153 项全绿、`vite build` 通过；另用真浏览器量几何
+（`scripts/probe-list-geometry.cjs`，CDP 直连本机 Edge，**7 条路由 × 深浅两主题全部 PASS**）：
+每张表**行高集合只含 1 个值**、**列边缘离散 0px**、**列内跨行内容离散 0px**、标题单元格内不再内联标签。
+
+> **量测陷阱（值得记）**：一开始把「单元格内容顶部偏移」**跨列**比较，得到满屏
+> 「内容垂轴不齐」（最大 34.7px）—— 但那两行堆叠的单元格（ID+标题+副标题）与单行单元格
+> 天然高度不同，这是**测量方法的产物，不是缺陷**。正确问法是：① 同一个列内各行的内容
+> 是否落在同一垂直位置（列内跨行离散度，实测 0px）；② 单元格内容是否垂直居中。
+> ② 的残差实测稳定在 2.3–2.8px，是 Element Plus「行盒放在单元格内容盒顶部」的系统性结果
+> （视觉偏差约 1.3px），**已明确不作为缺陷判定**，只打印数值。
+
+**② 演示数据重置 —— 新增 `scripts/reset-demo-data.py`（默认预演，`--yes` 才落盘）**
+
+五阶段 `backup → clean → seed → rank → verify`。两条原则：**先备份再动手**；
+**演示数据不造假**（55 条提交全部经网关投递、由判题机真判，不直接 INSERT verdict；
+唯一例外是 pgvector 向量用 bigram 哈希占位，已在代码里显著标注为"非模型产出、不可用于评估检索质量"）。
+实测收尾：**PASS=13 / FAIL=0**；55/55 提交结论与预期一致；六种结论齐备；
+封榜冻结榜 5 人、终榜快照 3 条（FINAL/FROZEN 均由真实链路生成）。
+
+**③ 新增 `docs/CORE-IMPLEMENTATION.md`**（575+ 行，7 节 + 附录）：判题链路、竞赛榜、
+AI 点评、鉴权网关、服务端口、存储分工、20 条关键取舍；每条事实都带文件:行号证据。
+
+**本轮发现的缺陷（含 2 个此前未记录的安全/行为问题）**
+
+| # | 问题 | 结论 |
+|---|---|---|
+| 1 | 🔴 **`/jwks` 匿名泄露 JWT 签名密钥，可伪造任意身份令牌** | `JwtTool.getPublicKeyBase64()` 对 HMAC 密钥返回的就是密钥本体；该端点进免鉴权白名单且**全仓无消费方**（网关自己用共享密钥验签）。实测：匿名 GET `/jwks` → 解码得 64 字节密钥 → 自签 `{userId:管理员, roleId:1}` → `GET /problems/4001/versions`（要求 STAFF）返回 **200**（无凭证时 401）。**未修，方案见 `docs/CORE-IMPLEMENTATION.md` §4.4**（A 删除端点／B 改 RS256） |
+| 2 | **Python 语法错误判 RE 而非 CE** | 沙箱对脚本语言无独立编译步，`SyntaxError` 在运行时才抛 → 界面按「编译错误」筛选**永远筛不到 Python 提交**。若视为缺陷，修法是在沙箱加一次 `python -m py_compile` 预检 |
+| 3 | **Java 的"内存爆炸"判不出 MLE** | 32MB 容器里 JVM 默认堆约 8MB，`new long[8e6]` 直接抛 `OutOfMemoryError` → 普通非零退出 → RE。MLE 需进程被 OOM Killer 杀（137）或 `memKb>limit`，Java 两者都到不了。同写法 Python/C++ 正常判 MLE |
+| 4 | **`4003` 隐藏用例自相矛盾（"无解"）** | `sql/seed.sql:161` 声明 `n=10000000` 却只给 10 个数字，期望却是 `10000000` → 任何正确解都 WA。已改为期望 `10` 并写明理由（`test_case.stdin` 是 `text`，1e7 个数字约 20MB 存不下；MLE 演示靠片段自己按 n 硬分配，与输入长度无关） |
+| 5 | **`problem.submit_count/accepted_count` 全仓无写入点** | 只在建题时置 0（`ProblemService.create`），此后无任何代码写入 → 题库「通过率」列在真实运行中**恒为「—」**。本轮只在数据侧按真实提交聚合回填（`resync_counters()`），**未修代码缺陷** |
+| 6 | **库的表/列注释是双重编码的乱码（19 处）** | 数据本身正常，仅注释受影响；与 `sql/init.sql` 里的正确注释不一致（历史 latin1 客户端所致）。纯装饰，会让每次 mysqldump 都带乱码；修法：按 `sql/init.sql` 重发 `ALTER TABLE ... COMMENT`。**未改 DDL**（等确认） |
+
+**写脚本本身踩到的坑（都已修，且值得记住）**
+
+- **`#` 不是所有语言的行注释**：给 CPP/GO 追加 nonce 用了 `#` → C++ 当预处理指令、Go 非法字符
+  → **全部 CPP/GO 提交判 CE**，而日志只说"结论与预期不符"，归因会一路跑到判题机上。
+  已改为按语言选 `NONCE_PREFIX`，并加加载期自检（清单里的 `语言` 必须与代码键里的语言一致）。
+- **"朴素循环必然 TLE"是编译器的变量**：`for(i=1..n) s+=i`（n=1e9）被 GCC `-O2` 折叠成闭式
+  公式 → 实测 220ms **AC**；加 `volatile` 后 242ms 仍 AC；再加重到 724ms 还是 AC。
+  最终需每次迭代做 4 次带副作用的内存往返才稳定超 1000ms。
+- **`login_record.id` 没有 `AUTO_INCREMENT`**（应用侧雪花填充），裸 INSERT 报
+  `Field 'id' doesn't have a default value`；且该表**没有 `success` 列**（只记成功登录）。
+- **网关登录令牌桶（2 req/s、突发 5）会打断播种**：症状是**空响应体**导致
+  `JSONDecodeError: Expecting value: line 1 column 1 (char 0)`，看起来像服务没起或路由配错。
+  处理是**客户端退避重试**（等 0.8s），**不放宽**线上安全水位。
+- **`frozenAt(now) = freezeAt != null && now >= freezeAt && now < endTime`**：封榜**只在赛程内成立**。
+  早先脚本先用 SQL 把 `status` 改成 2 再 refreeze → `refrozen=False`、无 FROZEN/FINAL 快照
+  （verify 抓到 2 个 FAIL）。正确顺序是「**先在赛程内封榜 → 再把 end_time 推回过去**」，
+  让 `ContestLifecycleService` 的 10s 扫描自己推进状态并写终榜。
+- **竞赛 id 客户端指定不了**（雪花 ~2.1e18）：早先按"预留段位 5001/5002/5003"写，
+  `DELETE WHERE id=5001` 删不到东西、POST 回来也不是 5001，只在日志刷 WARN。
+  已改为**按标题幂等**（`resolve_demo_ids()`），seed/rank/verify 三个阶段可各自独立运行。
+- **"影响面"表里的假数字**：`redis judge:*` 与 `pg judge_ai` 原本写死 0，实际有 14 个键 / 36 行。
+  一张写着 0 的破坏性操作影响面表会让人直接按 `--yes`。已改为真实计数。
+
+**验收/测试状态（本轮收尾）**：`vitest` 9 文件 153 项；`vite build` 通过；
+`reset-demo-data.py --phases verify` **13/0**；`probe-snippet-verdicts.py` **33/33**；
+`probe-list-geometry.cjs` 7 路由 × 2 主题全通过。备份：`backups/20260923-172551/`（清洗前全量）。
+
+### 5.11 2026-09-23 第七轮：竞赛详情不可达 + 表格列塌陷 + 列样式统一 + 引导凭据闭环
+
+**需求（4 项）**：① 修「点开竞赛提示"竞赛不存在"且一直停在加载中」；② 修竞赛/题库界面的文字重叠；
+③ 以题库「通过率 / 操作」列为基准统一各列样式（题库、竞赛、提交记录）；④ 生成
+`.bootstrap-credentials`，等初始账号改密后自行消失。
+
+**①② 两个症状同一个根因：路由参数被 `Number()` 截断**
+
+```js
+// ContestDetailView.vue —— 错
+const contestId = computed(() => Number(route.params.id));   // 2102698982248611841
+// → 2102698982248611800，JS 精度上限 2^53-1 ≈ 9.0e15，雪花 id 约 2.1e18（19 位）
+```
+
+`Number()` 一旦截断，下游两条链路同时失败：`GET /contests/{id}` 抛 `BizIllegalException(404,"竞赛不存在")`；
+`WS /ws/contests/{id}/rank` 的 `contestMapper.selectById(截断id)` 返回 null → `fail(session,...)`
+→ **`rank` 永远为 null → `v-loading="!rank"` 永久转圈**。所以"提示不存在"与"永远加载中"不是两个 bug。
+修法：`const contestId = computed(() => route.params.id)`（保留字符串，`SafeLongSerializer` 后端本就序列化成字符串）。
+
+> **量测陷阱**：探针一开始把 `code=404` 读成"HTTP 200 正常" —— 本项目接口 HTTP **恒 200**，
+> 业务码在 body 的 `code`。判 HTTP 状态码在这里等于什么都没判。
+
+**② 的第二个成因（更贵）：`.cj-hide-sm { display: initial }`**
+
+`main.css` 里 `.cj-hide-sm` 本是"窄屏隐藏"辅助类，却写了 `display: initial`。
+**`display` 的 initial 值 = `inline`，不是 `table-cell`** —— 带该类的 `td/th` 脱离单元格流，
+浏览器把它与相邻 inline 子元素包成**一个匿名单元格**，列数 ≠ `colgroup` 列数 →
+`table-layout: fixed` 重分配全部列宽，多列内容叠在同一块面积上（截图里「赛程/题目/报名」
+三个表头竖着叠成一列）。修法：该类**不再声明任何 `display`**，只在窄屏媒体查询里 `display: none`。
+
+实测（`logs/tmp/probe-hide-sm.cjs`，720px 表宽，第 2/3/4 列带该类）：
+
+| 现状 | 第 2/3/4 列的盒子 |
+|---|---|
+| `display: initial` | 三列并成一个 `[329.8, 573]`，其后右侧全空 |
+| 不声明 `display` | 各自 `table-cell`：`[329.3,573.5]` `[573.5,656.5]` `[656.5,739.5]` |
+
+真页面（`logs/tmp/shoot.cjs` 注入旧 CSS 复现修复前）：竞赛页行高 **81.5px**（三列塌陷撑高）、
+「竞赛」列 ID 墨迹与标题**重叠 +89.2px**；修复后行高 64px（单一值）、重叠 −8px。
+
+**③ 列样式统一 —— 先证明"哪里真的不一致"，再改**
+
+`logs/tmp/probe-align.cjs` 逐列量了表头/内容的对齐值：**表头与内容是同一个 `align`，没有错位**。
+真实不一致是「同一张表里 5 个数据列混了 left/center/right 三种对齐」+「限制列是全表唯一降级显示的
+数值列」。故按「通过率 / 操作」基准统一为：**数据列一律 `align="right"`**；标签列右对齐
+（`align="right"` + `TagCell align="end"` 必须成对 —— **flex 容器不响应 `text-align`**）；
+状态列保留居中；`限制` 改用与 `通过率` 完全相同的 `.cj-cell-stack--end` 两行原语；
+竞赛「题目/报名」用新增 `.cj-cell-num`。
+
+同时修掉一处**未被点名**的缺陷：提交记录页「提交」列宽 104px + `el-table` 的 `.cell` 默认
+`word-break: break-all` → 19 位提交号**每行都从中间折成两行**（实测"首列行盒数 = 2"）。
+列宽 104→172 + 新增 `.cj-cell-id`（`white-space: nowrap` + 等宽 + `tabular-nums`）后为 1。
+
+几何终态（`logs/tmp/probe-columns.cjs`，题库/竞赛/提交/题目管理 4 页）：表头列数 == 表体列数、
+每个 `cj-hide-sm` 列 `display: table-cell`、列边缘离散 0px、表头/表体最大边缘偏差 0px、行高单一值 —— **全 PASS**。
+
+> **另记一项未改**：提交记录页 8 列总宽 926px < 面板内宽 ~1382px，右侧空出约 456px
+> （题库/竞赛页都是填满的），属跨页骨架不一致，未处理。
+
+**④ 引导凭据闭环 —— 发现「提示写了但没人看得见」+「个人中心改密不删文件」**
+
+需求是「生成文件，等初始账号改密后消失」，但实测这条链路上有两处断点：
+
+| # | 问题 | 证据 / 结论 |
+|---|---|---|
+| 1 | **登录页那条改密提示永远不会被看到** | `LoginView.vue` 里 `pwdHint.value = ...` 与 `router.replace()` 在**同一个函数**里，中间没有渲染窗口，组件随即卸载。`logs/tmp/verify-bootstrap.cjs`：登录成功（落地 `/admin/users`）但页面 `正文提到 .bootstrap-credentials = false`。**已改**：提示改挂 `AppLayout` 的 `.boot-warn`（复用既有 `.perm-warn` 同一套样式），跨路由存活；`mustChangePassword` 进 store 并落 `sessionStorage`（否则按一次 F5 提醒就永久消失 —— 它只在登录响应里出现，**没有二次查询接口**）。 |
+| 2 | 🔴 **个人中心改密不删凭据文件** | `ProfileView.vue` 调的是 `userApi.changePassword`（`PUT /students/password` → `StudentController#changePassword` → `UserService.changePassword`），**只改库里的 BCrypt 摘要，碰不到那个文件**。而删文件的是 `POST /accounts/password/first-change` → `AdminBootstrapService#changeBootstrapPassword`（judge-auth 持有文件路径）。若按注释「改密入口在登录页与个人中心」走后者，**密码改了、明文初始口令文件永久留在磁盘上，且 `isBootstrapPending()` 恒真 ⇒ 每次 STAFF 登录都被提示改密**。**已改**：`ProfileView#changePwd` 按 `user.mustChangePassword` 分流，引导态走 first-change。 |
+
+> 修法取舍：**没有**让前端"改完密顺手删文件"（那要让 judge-user 去动 judge-auth 的文件），
+> 而是把引导态下的改密统一收敛到唯一持有文件的一方（judge-auth）。
+> `LoginResultVO:30` 那句「改密入口在登录页与个人中心」现在才真正成立。
+
+**验收状态（本轮收尾）**
+
+| 项 | 结果 |
+|---|---|
+| `vitest run --no-file-parallelism` | **10 文件 / 167 项全绿**（新增 6 项覆盖引导态标记：登录写入、普通账号不留痕、`restore` 恢复、清除、退出登录、刷新 token 不误清） |
+| `vite build` | 通过（10.63s） |
+| `logs/tmp/verify-bootstrap-banner.cjs` | **10/10 通过** —— 登录后提醒条可见且占位、文案指向凭据文件、标记落 sessionStorage、**刷新后仍在**、**换页后仍在**；个人中心改密请求打到 `/accounts/password/first-change` 且**未**打到 `/students/password`；错口令报「原密码错误」；**凭据文件仍在**（fail-closed，该验证**不消费引导态**） |
+| `logs/tmp/probe-banner-contrast.cjs` | 提醒条三种配色对 × 深浅两主题，最低 **5.04:1**（限量处 = 浅色下 `code` 小片 `--tle` on `--surface-3`），高于本项目 4.60 设计目标；`--tle` 原本是解在更难的 `surface-4` 上的 |
+| `logs/tmp/probe-banner-visual.cjs` | 深色 1600px / 420px 两种宽度**均无水平溢出**（420px 下折两行，条高 55px） |
+| 凭据文件 | `D:\1\CodeJudge\.bootstrap-credentials`（276 字节 / 5 行）；`.gitignore:36` 已忽略、`git ls-files` 未跟踪 |
+
+> ⚠️ **引导态尚未消费（有意为之）**：改密这最后一步留给用户本人执行 ——
+> 路径「登录页 → 首次登录修改初始密码」或「个人中心 → 修改密码」，
+> 成功后 `AdminBootstrapService.deleteCredentialFile()` 删文件、`mustChangePassword` 回 false、提醒条消失。
+> 注意：**只要该文件在，任何 STAFF 账号登录都会拿到 `mustChangePassword=true`**（判据是文件在不在）。
+
+### 5.12 2026-09-25 第八轮：上线前全面审查（安全收尾，本轮）
+
+**需求**：全项目结构与代码全面审查，为稳定上线做准备（结构/缺陷/安全/性能/配置/风格六维）。
+
+**做法**：4 路并行探查（业务模块 / 基础与网关 / 配置部署 / 前端），确认约 40 项问题，高危全部当日修复。
+详细清单与部署注意见 `docs/LAUNCH-READINESS.md` §G。要点：
+
+| 类别 | 修复（摘要） |
+|---|---|
+| 🔴 认证 | `/jwks` 端点删除（§4.4 方案 A，历史遗留的最严重漏洞）；refresh token 增 `type` claim 校验（网关只放行 access、续签只收 refresh）；`PUT /users` IDOR 收尾（自助改资料与改密彻底分离）；`GET /users/{id}` 补 OwnerAccessGuard |
+| 🔴 注入 | `PageQuery.sortBy` 白名单正则（此前客户端可控字符串直拼 ORDER BY，布尔盲注拖库） |
+| 登录 | 限流谓词补 `/accounts/admin/login`；`LoginResultVO.refreshToken` `@JsonIgnore`（只走 Cookie）；`CookieBuilder` 修 secure/domain 静默丢弃 + setHeader 吞 cookie |
+| 判题正确性 | worker 终态回写改事务（CAS+插结果同生共死，消灭重复 judge_result 行）；`rejudge` 用 UpdateWrapper 显式 set(null)（旧 updateById 漏 null 字段 → "PENDING+旧 verdict"）；死信 CAS 未命中即 return（不再把 SUCCESS 改写成 FAILED/SE）；沙箱墙钟强杀补 `docker rm -f`（容器残留） |
+| judge-ai | 生成链路 `publishOn(boundedElastic)`（DELTA 的 Redis 写/END 的 JDBC 原先跑在 Netty 事件循环上）；doOnCancel 的 JDBC 调度出 IO 线程；LLM/Embedding WebClient 全部配 responseTimeout + block 上限；知识入库先向量化后删旧（消灭半写状态） |
+| 前端 | AI 点评面板/详情页/编辑页/知识库 9 处雪花 id `Number()` 截断清零；三个详情页补 `watch(route.params.id)`；列表页 5 处请求竞态守卫；进度 WS SNAPSHOT 重置 seq 基线；榜单 giveup 补可见提示；MonitorView globalMetrics 改 ref（Top URI 图表原先恒空） |
+| 配置 | 网关 Redis fail-fast；沙箱镜像默认名三处对齐；`task-timeout/max-output` 默认值对齐；`.env.example` 补 `CJ_MQ_CONSUME_THREADS`/`BIND_IP`；中间件端口默认绑回环；Prometheus admin API 移除；Grafana 匿名默认 false；`min-score 0.0` 注释矛盾修正 |
+| 依赖 | MySQL 驱动 8.0.23(2021) → `com.mysql:mysql-connector-j` 8.3.0；judge-common 去掉 rocketmq-client 钉死版本 |
+
+**验证**：`mvn clean install`（11 模块含单测）+ `vitest 10 文件 167/167` + `vite build`。
+**文档**：API-REFERENCE（令牌算法/白名单/限流）、CORE-IMPLEMENTATION §4.4（标已修）、LAUNCH-READINESS §G。
+**遗留未修（记录在案，见审查报告）**：Python 语法错误判 RE 非 CE（需沙箱加 py_compile 预检）；Java 堆内 MLE 判不出；`problem.submit_count/accepted_count` 代码无写入点（数据侧已回填）；`springdoc` 生产应关（未配 profile，靠运维按环境关）；refresh token 无轮换/吊销（建议 Redis jti，属行为变更待拍板）；日志无滚动（建议 common logback-spring.xml）。
 
 ### 5.5 P6 复现序列（可直接复制）
 
@@ -208,7 +555,7 @@ CodeJudge —— 分布式在线编程评测平台（判题 / 竞赛 / AI 代码
 docker-compose up -d                                   # 基础设施 9 容器
 python scripts/build-sandbox-images.py                 # 4 个沙箱镜像（首次必需）
 python scripts/dev-start-backend.py --wait             # 8 服务 9080–9087
-cd deploy/monitoring && docker-compose -f docker-compose.monitoring.yml up -d && cd ../..
+cd deploy/monitoring && docker-compose --env-file ../../.env -f docker-compose.monitoring.yml up -d && cd ../..
 python scripts/verify-p6.py                            # A–H 段，约 40s
 ```
 
@@ -222,10 +569,10 @@ GW_LOGIN_RATE_REPLENISH=500 GW_LOGIN_RATE_BURST=1000 \
 ⚠️ **只重启单个服务时，按端口 kill 对应 JVM，不要杀 `dev-start-backend.py --wait` 看护父进程** ——
 子进程由宿主 Job Object 托管，父进程一死全部服务被回收（2026-09-21 实测）。
 
-### 5.6 🔴 第 4 项「凭据轮换」—— 必须由本人执行的命令（AI 无法代跑）
+### 5.6 🔴 第 4 项「凭据轮换」—— 必须人工在终端执行的命令
 
 本机环境对 `.env` 与 `rotate-credentials.py` 的读取有限制（权限不足），
-**AI 助手无法代你执行这一步**。请自己按下面三步做。
+这一步需要在你的终端里手工执行，不要交给自动化流程。按下面三步做。
 
 ```bash
 cd /d/1/CodeJudge
@@ -344,7 +691,11 @@ pgvector 双路召回（题目知识 + 历史点评）、断线重连（`Last-Ev
 - **`SERVER__PORT` 注入（已实测确证）**：宿主向子 JVM 注入 `SERVER__PORT=56298` + `SERVER__HOST=127.0.0.1`，
   Spring 松散绑定后覆盖 `server.port` → 服务绑错端口启动失败。直接 `java -jar` 时必须
   `unset SERVER__PORT SERVER__HOST SERVER_PORT SERVER_HOST`，或显式加 `--server.port=<端口>`。
-- **`.sh` 一律无法执行**：执行 `.sh` 会被路由到 `wsl.exe`，而 `wsl.exe` 在程序黑名单中，命令直接被中止（连单行 `echo` 都跑不起来）。脚本一律用 `.py`；`python` 也须用绝对路径 `C:\Users\20670\.python\binaries\python\versions\3.13.12\python.exe`（`python` / `python3` 是 WSL shim，同样撞黑名单）。
+- **`.sh` 一律无法执行**：执行 `.sh` 会被路由到 `wsl.exe`，而 `wsl.exe` 在程序黑名单中，命令直接被中止（连单行 `echo` 都跑不起来）。脚本一律用 `.py`；`python` 也须用绝对路径（`python` / `python3` 是 WSL shim，同样撞黑名单）。
+  ⚠️ **两个解释器装的包不同，选错会 `ModuleNotFoundError`（2026-09-22 实测）**：
+  `C:\Users\20670\.python\binaries\python\envs\default\Scripts\python.exe` 有 `requests` + `websocket-client`（**验收/采集脚本用这个**）；
+  `...\versions\3.13.12\python.exe` **缺 `websocket-client`** → `verify-p4.py` / `collect-metrics.py` 会直接崩在 import。
+  判断法：`<python> -c "import websocket"`。
 - **`taskkill`** 须写 `MSYS_NO_PATHCONV=1 taskkill /F /PID <pid>`（`//F` 写法报错）。
 - **`java.io.tmpdir`**：必须传 Windows 路径（`pwd -W` → `D:/1/CodeJudge/logs/tmp`），MSYS 的 `/d/1/...` 会被 JVM 解析成 `\d\1\...`。
 - **`docker compose`** 插件不可用 → 用独立 `docker-compose`。
