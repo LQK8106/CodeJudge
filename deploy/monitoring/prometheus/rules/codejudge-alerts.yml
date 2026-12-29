@@ -196,6 +196,26 @@ groups:
             用户侧表现：提交后长时间停在「排队中」。
             处置：① 看 judge_workers_online 是否掉到 0 ② 看 worker 日志是否有沙箱超时 ③ 需要时多起一个 judge-worker 实例（9085/9185/9285）。
 
+      - alert: JudgeQueueBacklogCritical
+        # 积压分级第二档：> 600（≈ 3 实例 × 0.95 题/s × 210s 可接受排队窗口）。
+        # 与 JudgeQueueBacklogHigh（单实例基线 200）形成两级：
+        #   · 200 持续 5m → warning，先观察/扩容；
+        #   · 600 持续 5m → critical，用户已明确可感知长时间排队，必须处置。
+        # 阈值 600 是“3 实例受限并发”下的推导值，不是实测分位数；M5 双机复测后重标。
+        # 不设 # @tune 锚点：它是容量推导值，不能由延迟分位数脚本自动替换。
+        expr: judge_queue_backlog{job="codejudge"} > 600
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "待判队列积压 {{ $value }} 个（> 600，用户已长时间排队）"
+          description: |
+            用户侧表现：提交后数分钟仍停在「排队中」。
+            处置顺序：① 确认在线判题机数（judge_workers_online）；② 确认容器启停是否变慢
+            （宿主 docker ps 是否堆积）；③ 按「实例数 × CJ_MQ_CONSUME_THREADS ≤ CPU 核数」
+            扩容，禁止单机盲目加线程（会造成正确解被判 TLE，见 docs/PERF.md §3.7）；
+            ④ 若短时间内无法消化，前端应提示排队时长，而不是让用户以为提交失败。
+
       - alert: JudgeDeadTasksPresent
         # 死信任务 > 0 = 已有提交在重试耗尽后判不出来。**没有「轻量」这一档，直接 critical。**
         expr: judge_dead_tasks{job="codejudge"} > 0
@@ -244,6 +264,29 @@ groups:
             下钻：Grafana「错误预算」看板按 verdict 分列看哪个 verdict 拖尾；
             TLE 拖尾常见于沙箱容器冷启动（注意实例数×CJ_MQ_CONSUME_THREADS≤CPU 核数），
             SE 拖尾走死信排查（见 JudgeDeadTasksPresent）。
+
+      - alert: JudgeSystemErrorRateHigh
+        # SLO S4（docs/SLO.md §1）：非 SE 终态占比应 ≥ 99.5%，即 SE 占比 < 0.5%。
+        # 告警线放宽到 > 1%（10m）再报，避免单次沙箱抖动就打满：0.5% 是 SLO 目标，
+        # 1% 是“已经明显违背 SLO、必须有人看”的处置线，两者不混用。
+        # 阈值 1% 是首版经验线，M5 双机复测后用真实 SE 分布重标。
+        expr: |
+          (
+            sum(rate(cj_judge_e2e_seconds_count{job="codejudge", verdict="SE"}[10m]))
+            /
+            clamp_min(sum(rate(cj_judge_e2e_seconds_count{job="codejudge"}[10m])), 0.001)
+          ) > 0.01
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "判题 SE 占比 {{ $value | humanizePercentage }}（> 1%，SLO ≥ 99.5% 已违背）"
+          description: |
+            用户侧表现：提交失败或长时间无结果（SE = 判题机自身故障，不是用户代码问题）。
+            排查顺序：① JudgeDeadTasksPresent 是否同时触发（死信优先）；
+            ② judge_workers_online 是否掉线；③ 看 worker 日志的 Docker/沙箱错误；
+            ④ 若是单题代码导致宿主异常，先下线该题再定位。
+            注意：SE 计数只含真实终态样本，MQ 延迟与 CAS 丢弃不计入分母。
 
   # ---------------------------------------------------------------
   # 4. 资源：JVM 与连接池

@@ -9,11 +9,20 @@
 #   与 deploy/rocketmq/broker.conf 的 listenPort 必须一致：
 #     namesrv 9877 ｜ broker 10919(fast) / 10921(main) / 10922(HA) ｜ dashboard 18081
 # ============================================================
+# 日志上限（C11）：默认 json-file 驱动不封顶，错误风暴下会写满宿主磁盘。
+# 50m × 5 = 单服务最多约 250MB；需要更长保留期时改这里，不要在单个服务里另写 driver。
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 services:
   # ---------- MySQL：业务库（auth / user / problem / submission / contest） ----------
   mysql:
     image: mysql:8.0
     container_name: codejudge-mysql
+    logging: *default-logging
     restart: always
     # 入口点包装：MySQL 8 启动时**会拒绝加载"全局可写"的配置文件**
     #    （`World-writable config file '/etc/mysql/conf.d/my.cnf' is ignored.`），
@@ -56,6 +65,7 @@ services:
   redis:
     image: redis:7
     container_name: codejudge-redis
+    logging: *default-logging
     restart: always
     ports:
       # 宿主机 6379 已被 zx-learn 占用，映射 6380
@@ -74,6 +84,7 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: codejudge-pg
+    logging: *default-logging
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USERNAME:-postgres}
@@ -96,6 +107,7 @@ services:
   rocketmq-namesrv:
     image: apache/rocketmq:4.9.7
     container_name: codejudge-mq-namesrv
+    logging: *default-logging
     restart: always
     ports:
       # 宿主机 9876 已被 zx-learn 占用，映射 9877
@@ -109,6 +121,7 @@ services:
   rocketmq-store-init:
     image: apache/rocketmq:4.9.7
     container_name: codejudge-mq-store-init
+    logging: *default-logging
     user: "0:0"
     volumes:
       - codejudge-mq-store:/home/rocketmq/store
@@ -118,6 +131,7 @@ services:
   rocketmq-broker:
     image: apache/rocketmq:4.9.7
     container_name: codejudge-mq-broker
+    logging: *default-logging
     restart: always
     depends_on:
       rocketmq-namesrv:
@@ -157,6 +171,7 @@ services:
   rocketmq-console:
     image: apacherocketmq/rocketmq-dashboard:2.0.0
     container_name: codejudge-mq-console
+    logging: *default-logging
     restart: always
     depends_on:
       - rocketmq-namesrv
@@ -216,6 +231,7 @@ services:
   sandbox-work-init:
     image: eclipse-temurin:21-jre
     container_name: codejudge-sandbox-init
+    logging: *default-logging
     user: "0:0"
     restart: "no"
     volumes:
@@ -252,10 +268,11 @@ services:
     profiles: ["app"]
     restart: always
     stop_grace_period: 40s
+    logging: *default-logging
     env_file:
       - .env
     environment:
-      # TZ 修复（2026-10-05，执行报告第十一轮 B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
+      # TZ 修复（2026-10-05，B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
       # 容器跑 UTC → JVM LocalDateTime.now() 比 CST 慢 8h，UI 建的竞赛开赛被推迟 8 小时
       TZ: Asia/Shanghai
       MYSQL_HOST: mysql
@@ -279,10 +296,11 @@ services:
     profiles: ["app"]
     restart: always
     stop_grace_period: 40s
+    logging: *default-logging
     env_file:
       - .env
     environment:
-      # TZ 修复（2026-10-05，执行报告第十一轮 B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
+      # TZ 修复（2026-10-05，B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
       # 容器跑 UTC → JVM LocalDateTime.now() 比 CST 慢 8h，UI 建的竞赛开赛被推迟 8 小时
       TZ: Asia/Shanghai
       MYSQL_HOST: mysql
@@ -306,10 +324,11 @@ services:
     profiles: ["app"]
     restart: always
     stop_grace_period: 40s
+    logging: *default-logging
     env_file:
       - .env
     environment:
-      # TZ 修复（2026-10-05，执行报告第十一轮 B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
+      # TZ 修复（2026-10-05，B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
       # 容器跑 UTC → JVM LocalDateTime.now() 比 CST 慢 8h，UI 建的竞赛开赛被推迟 8 小时
       TZ: Asia/Shanghai
       MYSQL_HOST: mysql
@@ -330,10 +349,11 @@ services:
     profiles: ["app"]
     restart: always
     stop_grace_period: 40s
+    logging: *default-logging
     env_file:
       - .env
     environment:
-      # TZ 修复（2026-10-05，执行报告第十一轮 B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
+      # TZ 修复（2026-10-05，B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
       # 容器跑 UTC → JVM LocalDateTime.now() 比 CST 慢 8h，UI 建的竞赛开赛被推迟 8 小时
       TZ: Asia/Shanghai
       MYSQL_HOST: mysql
@@ -365,6 +385,7 @@ services:
     profiles: ["app"]
     restart: always
     stop_grace_period: 40s
+    logging: *default-logging
     # 入口以 root 启动，仅用于修复 /cj-sandbox 属主（见 judge-worker/docker-entrypoint.sh），
     # 随后 setpriv 降回 uid 1001 运行 JVM。daemon 重启后 /cj-sandbox 会重建为 root:root，
     # 一次性 init 容器不随 daemon 自启 —— 入口自愈保证「重启即恢复判题」，不再产生死信。
@@ -373,7 +394,7 @@ services:
     env_file:
       - .env
     environment:
-      # TZ 修复（2026-10-05，执行报告第十一轮 B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
+      # TZ 修复（2026-10-05，B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
       # 容器跑 UTC → JVM LocalDateTime.now() 比 CST 慢 8h，UI 建的竞赛开赛被推迟 8 小时
       TZ: Asia/Shanghai
       MYSQL_HOST: mysql
@@ -425,10 +446,11 @@ services:
     profiles: ["app"]
     restart: always
     stop_grace_period: 40s
+    logging: *default-logging
     env_file:
       - .env
     environment:
-      # TZ 修复（2026-10-05，执行报告第十一轮 B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
+      # TZ 修复（2026-10-05，B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
       # 容器跑 UTC → JVM LocalDateTime.now() 比 CST 慢 8h，UI 建的竞赛开赛被推迟 8 小时
       TZ: Asia/Shanghai
       MYSQL_HOST: mysql
@@ -456,10 +478,11 @@ services:
     profiles: ["app"]
     restart: always
     stop_grace_period: 40s
+    logging: *default-logging
     env_file:
       - .env
     environment:
-      # TZ 修复（2026-10-05，执行报告第十一轮 B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
+      # TZ 修复（2026-10-05，B1）：此前仅 mysql/pg 有 TZ，8 个 Java 服务
       # 容器跑 UTC → JVM LocalDateTime.now() 比 CST 慢 8h，UI 建的竞赛开赛被推迟 8 小时
       TZ: Asia/Shanghai
       MYSQL_HOST: mysql
@@ -487,6 +510,7 @@ services:
     profiles: ["app"]
     restart: always
     stop_grace_period: 40s
+    logging: *default-logging
     env_file:
       - .env
     environment:
@@ -533,6 +557,7 @@ services:
     profiles: ["app"]
     restart: always
     stop_grace_period: 20s
+    logging: *default-logging
     ports:
       # 前端约定端口 5174 -> 容器 nginx 80（同源代理 /api 与 /ws）
       - "${BIND_IP:-127.0.0.1}:5174:80"

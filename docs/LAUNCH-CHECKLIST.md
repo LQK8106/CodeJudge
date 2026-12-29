@@ -35,8 +35,8 @@
 | D2 | 网关与 judge-auth **同批重启** | 🟦 已同步契约 + 启动期校验（E-04） → 👤 执行 | 用户 | **先 auth 后 gateway**：网关启动时读 auth 的 `/actuator/info` 比对 `token-claim-contract`，不一致直接拒绝启动（`CJ_TOKEN_CONTRACT_VERSION` 两侧同源）。对端不可达时生产由 `CJ_CONTRACT_CHECK_FAIL_UNREACHABLE=true` 拒绝启动。上线前须做两条反向演练，见 DEPLOYMENT §8.5 |
 | D3 | MinIO 启动（P3 超长代码存储） | 👤 待办 | 用户 | `docker compose --profile storage up -d minio`（受限网络若镜像被拒需先解决拉取） |
 | D4 | RocketMQ broker store 卷持久化 | 🟦 方案明确 → 👤 执行 | 用户 | 先建卷并 `chown 3000:3000`，再挂载 `/home/rocketmq/store`（**不可直接挂命名卷**——镜像内目录不存在 + uid 3000 无写权限，broker 会 ExitCode=253 静默退出，踩坑记录见 docker-compose.yml 注释） |
-| D5 | 接口文档生产关闭 | 🟦 **已完成**（① `CJ_SPRINGDOC_ENABLED` 开关铺满 7 个对外服务；② 2026-09-28 补网关层开关 `CJ_DOC_WHITELIST_ENABLED` —— `.env.example` 生产安全默认 false，开发 `.env` 显式 true） | 用户（生产 `.env` **两项都置 false**：`CJ_SPRINGDOC_ENABLED=false` + `CJ_DOC_WHITELIST_ENABLED=false`） | 两层独立防线：服务端关文档端点 + 网关关匿名放行（网关开关开着时 `/v3/api-docs`、`/doc.html` 匿名可达，等于公开全部 API 结构；置 false 后匿名访问一律 401） |
-| D6 | 日志滚动 | 🟦 **本轮核实**：`logs/*.log` 是启动脚本重定向的开发态产物，代码层无需改动 | 用户（按部署形态） | 容器部署 → json-file/local 日志驱动配 max-size/max-file；systemd → logrotate |
+| D5 | 接口文档生产关闭 | 🟦 **已完成并收紧默认值**（① 7 个对外服务 `springdoc.*.enabled` 默认值改为 `${CJ_SPRINGDOC_ENABLED:false}`，2026-11-16；② 网关层 `CJ_DOC_WHITELIST_ENABLED` 生产安全默认 false，2026-09-28） | 用户（生产 `.env` 保持两项 false；本地调试需文档时显式 `CJ_SPRINGDOC_ENABLED=true`） | 两层独立防线：服务端默认不注册文档端点 + 网关默认不放行匿名访问（源码默认已安全，生产只需确认 .env 未被覆盖为 true） |
+| D6 | 日志滚动 | 🟦 **已完成配置**（2026-11-16：`docker-compose.yml` 全服务 json-file `max-size=50m / max-file=5`；宿主直跑用 `deploy/logrotate/codejudge`） | 用户（部署机安装 logrotate 配置） | 容器部署由日志驱动封顶；systemd/开发脚本直跑由 logrotate 样例（daily / size 50M / rotate 7 / compress）封顶 |
 | D7 | Grafana 匿名访问 | 🟦 本轮已改默认 false（fail-closed） | 用户 | 本地需匿名浏览时 `.env` 显式 `GF_AUTH_ANONYMOUS_ENABLED=true` |
 
 ---

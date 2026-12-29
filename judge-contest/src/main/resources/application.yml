@@ -122,10 +122,10 @@ cj:
 
 springdoc:
   api-docs:
-    # 生产置 CJ_SPRINGDOC_ENABLED=false 关闭 /v3/api-docs 与 doc.html（knife4j 在 judge-common，全服务暴露）
-    enabled: ${CJ_SPRINGDOC_ENABLED:true}
+    # 安全默认：关闭 /v3/api-docs 与 doc.html（knife4j 在 judge-common，全服务暴露）；本地调试需显式 CJ_SPRINGDOC_ENABLED=true
+    enabled: ${CJ_SPRINGDOC_ENABLED:false}
   swagger-ui:
-    enabled: ${CJ_SPRINGDOC_ENABLED:true}
+    enabled: ${CJ_SPRINGDOC_ENABLED:false}
 
 logging:
   level:

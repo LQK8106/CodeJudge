@@ -23,6 +23,10 @@
 | 判题吞吐（单机单实例） | — | 0.94–1.00 题/s；**加实例不涨**（瓶颈=每题 5 容器启停） |
 | 扩容方向 | — | 减少每题容器数 / 跨宿主多实例（须配 `CJ_MQ_CONSUME_THREADS`） |
 
+> **口径边界（2026-11-16）**：SLO 只覆盖时延（S2/S3）与错误率（S1/S4），**不含吞吐承诺**；
+> 对外容量口径与决策见 `docs/PERF.md` §3.7 第 6 小节（方案 A：接受 ≈0.95 题/s，不承诺更高）。
+> 吞吐不足靠“积压分级告警 + 拒绝/排队提示”兜底，不以放宽 SLO 的方式掩盖。
+
 ## 3. 错误预算策略
 
 - 预算剩余 > 50%：正常迭代。
@@ -37,10 +41,10 @@
 | S1 | PlatformErrorBudgetBurn | critical |
 | S2 | （无专用告警）经 `CodeJudgeHighLatencyP95` 与「错误预算」看板 S2 面板观测 | — |
 | S3 | JudgeE2ELatencyP99Breach | warning |
-| S4 | JudgeSystemErrorSpike | critical |
-| 队列积压 | JudgeQueueBacklog | warning |
-| 死信 | JudgeDeadLetter | critical |
-| worker 掉线 | WorkerOffline | critical |
+| S4 | JudgeSystemErrorRateHigh | critical |
+| 队列积压 | JudgeQueueBacklogHigh（warning）/ JudgeQueueBacklogCritical（critical） | warning / critical |
+| 死信 | JudgeDeadTasksPresent | critical |
+| worker 掉线 | JudgeWorkersAllOffline | critical |
 
 ## 5. 度量落地状态
 

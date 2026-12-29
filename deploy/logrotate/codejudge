@@ -1,0 +1,20 @@
+# CodeJudge 宿主直跑日志轮转样例（C11 配套）
+#
+# 适用：不用容器、直接跑 java -jar / dev 脚本（stdout 重定向到 logs/*.log）的部署形态。
+# 容器部署无需本文件：docker-compose.yml 已用 json-file max-size=50m / max-file=5 封顶。
+#
+# 安装（部署机以 root）：
+#   cp deploy/logrotate/codejudge /etc/logrotate.d/codejudge
+#   logrotate -d /etc/logrotate.d/codejudge     # 先干跑校验
+#
+# 路径按实际 checkout 调整，例如开发机 WSL 下是 /d/1/CodeJudge/logs/*.log。
+/opt/codejudge/logs/*.log {
+    daily
+    size 50M
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}
